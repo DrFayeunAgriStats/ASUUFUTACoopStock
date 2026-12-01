@@ -60,16 +60,16 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=value=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN',maximumFractionDigits:2}).format(value/100);
 const sum=values=>values.reduce((a,b)=>a+b,0);
-const stock=id=>workspaceMode?(state.products.find(p=>p.id===id)?.on_hand??0):sum(state.ledger.filter(x=>x.product===id).map(x=>x.qty||0));
+const stock=id=>workspaceMode?Math.max(0,(state.products.find(p=>p.id===id)?.on_hand??0)-pendingStock(id)):sum(state.ledger.filter(x=>x.product===id).map(x=>x.qty||0));
 const entries=(...types)=>state.ledger.filter(x=>types.includes(x.type)).slice().reverse();
 const name=id=>state.products.find(x=>x.id===id)?.name||'';
 const person=id=>state.members.find(x=>x.id===id)?.name||'Walk-in';
 const amountDue=id=>sum(state.ledger.filter(x=>x.member===id).map(x=>x.type==='payment'?-x.amount:x.credit?x.amount:0));
 const remaining=id=>sum(state.ledger.filter(x=>x.type==='return'&&x.sale===id).map(x=>x.qty))+(state.ledger.find(x=>x.id===id)?.qty||0);
 const date=at=>new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Lagos'}).format(new Date(at));
-const canAct=action=>!workspaceMode||(Boolean(coopSession?.role)&&action==='refresh')||(coopSession?.role==='staff'&&['receipt','sale'].includes(action))||(coopSession?.role==='exco'&&action==='export');
+const canAct=action=>!workspaceMode||(Boolean(coopSession?.role)&&action==='refresh')||(coopSession?.role==='staff'&&['receipt','sale','checkout'].includes(action))||(coopSession?.role==='exco'&&['export','barcode'].includes(action));
 const allowedPage=p=>!workspaceMode||(['Dashboard','Products','Stock','Sales'].includes(p)||(p==='Reports'&&coopSession?.role==='exco'));
-const btn=(label,action,primary=false)=>!canAct(action)?'':'<button class="'+(primary?'primary':'secondary')+'" data-action="'+action+'">'+label+'</button>';
+const btn=(label,action,primary=false)=>!canAct(action)?'':'<button type="button" class="'+(primary?'primary':'secondary')+'" data-action="'+action+'">'+label+'</button>';
 const table=(headers,rows)=>rows.length?'<div class="scroll"><table><thead><tr>'+headers.map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<div class="empty">No matching records.</div>';
 const panel=(title,body,action='')=>'<section class="panel"><div class="panel-head"><h2>'+title+'</h2>'+action+'</div>'+body+'</section>';
 const card=(label,value)=>'<div class="card"><span>'+label+'</span><strong>'+value+'</strong></div>';
@@ -82,16 +82,24 @@ function render(){
   $('crumb').textContent=page;
   const low=state.products.filter(p=>stock(p.id)<=p.reorder);
   const saleRows=entries('sale','return');
+  const receiptIds = new Set();
   const due=sum(state.members.map(m=>amountDue(m.id)));
   const sections={
-    Dashboard: ['Stock overview','Monitor stock, shop sales and member credit from one workspace.',btn('Receive stock','receipt')+btn('Record sale','sale',true)+(workspaceMode?btn('Refresh','refresh'):''),
+    Dashboard: ['Stock overview','Monitor stock, shop sales and member credit from one workspace.',btn('Receive stock','receipt')+btn(workspaceMode?'Checkout':'Record sale',workspaceMode?'checkout':'sale',true)+(workspaceMode?btn('Refresh','refresh'):''),
       '<div class="cards">'+card('Active products',state.products.length)+card('Low-stock items',low.length)+card('Net sales',money(sum(saleRows.map(x=>x.amount))))+(workspaceMode?'':card('Member credit outstanding',money(due)))+'</div><div class="grid">'+panel('Recent activity',activity(state.ledger.slice(-6).reverse()))+panel('Low stock',table(['Product','On hand','Reorder at'],low.map(p=>[esc(p.name)+'<small>'+esc(p.unit)+'</small>',badge(stock(p.id),true),p.reorder])))+'</div>'],
-    Products:['Product catalogue',workspaceMode?'Check product quantities and prices.':'Manage stock-keeping units, selling prices and reorder points.',btn('Add product','product',true),
-      panel('Products',table(['SKU','Product','Category','Unit','Selling price','On hand','Status'],state.products.filter(p=>[p.sku,p.name,p.unit,categoryOf(p)].some(v=>v.toLowerCase().includes(filter.toLowerCase()))).map(p=>[esc(p.sku),esc(p.name),esc(categoryOf(p)),esc(p.unit),money(p.price),stock(p.id),stock(p.id)<=p.reorder?badge('Low stock',true):badge('In stock')])),'<input id="filter" class="search" aria-label="Search products or categories" placeholder="Product or category…" value="'+esc(filter)+'">')],
+    Products:['Product catalogue',workspaceMode?'Check product quantities and prices.':'Manage stock-keeping units, selling prices and reorder points.',(workspaceMode?btn('Edit barcode','barcode'):btn('Add product','product',true)),
+      panel('Products',table(['SKU','Barcode','Product','Category','Unit','Selling price','On hand','Status'],state.products.filter(p=>[p.sku,p.barcode||'',p.name,p.unit,categoryOf(p)].some(v=>v.toLowerCase().includes(filter.toLowerCase()))).map(p=>[esc(p.sku),esc(p.barcode),esc(p.name),esc(categoryOf(p)),esc(p.unit),money(p.price),stock(p.id),stock(p.id)<=p.reorder?badge('Low stock',true):badge('In stock')])),'<input id="filter" class="search" aria-label="Search products, categories or barcodes" placeholder="Product or category…" value="'+esc(filter)+'">')],
     Stock:['Stock movements',workspaceMode?'Review goods received and stock movements.':'Receive goods and log physical count corrections.',btn('Count correction','adjustment')+btn('Receive stock','receipt',true),
       panel('Movement ledger',table(['Time (WAT)','Reference','Product','Movement','Quantity','Note'],entries('receipt','adjustment','sale','return').map(x=>[date(x.at),esc(x.id),esc(name(x.product)),labels[x.type],x.qty>0?'+'+x.qty:x.qty,esc(x.note||'')])) )],
-    Sales:[workspaceMode?'Sales':'Sales and returns',workspaceMode?'Review recorded paid sales.':'Record paid and member-credit sales, then reverse eligible quantities with a return.',btn('Record return','return')+btn('Record sale','sale',true),
-      panel('Sales ledger',table(['Reference','Date (WAT)','Product','Units','Member','Type','Amount'],saleRows.map(x=>[esc(x.id),date(x.at),esc(name(x.product)),x.type==='sale'?-x.qty:x.qty,esc(person(x.member)),x.type==='return'?badge('Return',true):badge(x.credit?'Member credit':'Paid',x.credit),money(x.amount)])))],
+    Sales:[workspaceMode?'Sales':'Sales and returns',workspaceMode?'Review recorded paid sales.':'Record paid and member-credit sales, then reverse eligible quantities with a return.',btn('Record return','return')+(!workspaceMode?btn('Record sale','sale'):'')+btn('Checkout','checkout',true),
+      panel('Sales ledger',table(['Reference','Date (WAT)','Product','Units','Member','Type','Amount','Receipt'],saleRows.map(x=>{
+        const receipt = x.checkout_id || x.id;
+        const printable = x.type==='sale' && !receiptIds.has(receipt);
+        if (printable) receiptIds.add(receipt);
+        return [esc(receipt),date(x.sold_at || x.at),esc(name(x.product)),x.type==='sale'?-x.qty:x.qty,
+          esc(person(x.member)),x.type==='return'?badge('Return',true):badge(x.credit?'Member credit':'Paid',x.credit),
+          money(x.amount),printable?receiptButtons(receipt):''];
+      })), '<label>Reprint paper <select id="paper-size"><option value="80">80 mm</option><option value="58">58 mm</option></select></label>')],
     Payments:['Member payments','Record payments against outstanding shop credit.',btn('Record payment','payment',true),
       panel('Credit balances',table(['Member ID','Member','Outstanding'],state.members.map(m=>[esc(m.id),esc(m.name),money(amountDue(m.id))])))+panel('Payment history',activity(entries('payment')))],
     'Member statement':['Member purchase statement','Preview what a member could see in their own shop statement. Switch sample members below.', '',
@@ -101,7 +109,7 @@ function render(){
       '<div class="cards">'+card('Net sales',money(sum(saleRows.map(x=>x.amount))))+(workspaceMode?'':card('Credit payments',money(sum(entries('payment').map(x=>x.amount))))+card('Outstanding credit',money(due)))+card('Stock movements',entries('receipt','adjustment','sale','return').length)+'</div>'+panel('Transaction activity',activity(state.ledger.slice().reverse()))]
   };
   const [title,desc,actions,body]=sections[page];
-  $('main').innerHTML='<section class="hero"><div><div class="eyebrow">COOPERATIVE STORE</div><h1>'+title+'</h1><p>'+desc+'</p></div><div class="actions">'+actions+'</div></section>'+body;
+  $('main').innerHTML='<section class="hero"><div><div class="eyebrow">COOPERATIVE STORE</div><h1>'+title+'</h1><p>'+desc+'</p></div><div class="actions">'+actions+'</div></section>'+posStatus()+body;
 }
 const input=(name,label,type='text',attrs='')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" '+attrs+' required></label>';
 const select=(name,label,options)=>'<label>'+label+'<select name="'+name+'" required>'+options.map(([v,l])=>'<option value="'+esc(v)+'">'+esc(l)+'</option>').join('')+'</select></label>';
@@ -169,8 +177,8 @@ function record(action,d){
 }
 function exportLedger(){
   const csv=value=>'"'+String(value??'').replace(/^[\s]*[=+@\-]/, m=>"'"+m).replaceAll('"','""')+'"';
-  const rows=[['Reference','Timestamp UTC','Type','Product','Member ID','Quantity change','Amount NGN','Note',...(workspaceMode?['Recorded by']:[])],
-    ...state.ledger.map(x=>[x.id,x.at,labels[x.type],name(x.product),x.member,x.qty,typeof x.amount==='number'?x.amount/100:'',x.note,...(workspaceMode?[x.actor]:[])])];
+  const rows=[['Reference','Timestamp UTC','Checkout reference','Sale time UTC','Type','Product','Member ID','Quantity change','Amount NGN','Note',...(workspaceMode?['Recorded by']:[])],
+    ...state.ledger.map(x=>[x.id,x.at,x.checkout_id,x.sold_at,labels[x.type],name(x.product),x.member,x.qty,typeof x.amount==='number'?x.amount/100:'',x.note,...(workspaceMode?[x.actor]:[])])];
   const url=URL.createObjectURL(new Blob([rows.map(r=>r.map(v=>typeof v==='number'?v:csv(v)).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
   const a=document.createElement('a');a.href=url;a.download=workspaceMode?'asuu-futa-ledger.csv':'asuu-futa-demo-ledger.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
@@ -180,7 +188,9 @@ document.addEventListener('click',e=>{
   if(target.id==='sign-out'){coopSignOut();return;}
   if(target.dataset.page&&allowedPage(target.dataset.page)){page=target.dataset.page;render();return;}
   const action=target.dataset.action;
-  if(action==='cancel')$('dialog').close();
+  if(action==='checkout'&&canAct(action))openCheckout();
+  else if(action==='barcode'&&canAct(action))openBarcodeEditor();
+  else if(action==='cancel')$('dialog').close();
   else if(action==='refresh'&&canAct(action))loadCoopWorkspace().catch(error=>{if(coopSession)$('toast').textContent=error.message;});
   else if(action==='export'&&canAct(action))exportLedger();
   else if(action&&canAct(action))form(action);
@@ -216,6 +226,6 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('change',e=>{if(e.target.id==='member'){member=e.target.value;render();$('member').focus();}});
 document.addEventListener('input',e=>{if(e.target.id==='filter'){filter=e.target.value;const pos=e.target.selectionStart;render();$('filter').focus();$('filter').setSelectionRange(pos,pos);}});
 window.addEventListener('storage',e=>{if(!workspaceMode&&e.key===key){state=withExpandedCatalogue(JSON.parse(e.newValue||'null'));render();}});
-if(workspaceMode)showCoopSignIn();
+if(workspaceMode){if(!resumeWorkspace())showCoopSignIn();}
 else render();
-if(!workspaceMode&&'serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
