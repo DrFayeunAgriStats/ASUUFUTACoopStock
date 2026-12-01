@@ -11,14 +11,17 @@ async function coopRequest(path, { body, authenticate = true } = {}) {
   const response = await fetch(url.replace(/\/$/, '') + path, {
     method: body === undefined ? 'GET' : 'POST',
     cache: 'no-store',
+    signal: AbortSignal.timeout(12000),
     headers,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   if (authenticate && response.status === 401 && session === coopSession) {
     coopSession = undefined;
+    sessionStorage.removeItem(posSessionKey);
     showCoopSignIn('Your session expired. Sign in again.');
     throw Error('Your session expired.');
   }
+  if (response.status === 204) return null;
   const payload = await response.json();
   if (!response.ok) {
     if (!authenticate) throw Error('Sign-in failed. Check your email and password.');
@@ -26,9 +29,12 @@ async function coopRequest(path, { body, authenticate = true } = {}) {
       '42501': 'This account does not have permission for that action.',
       '22023': 'Check the product, quantity and reference.',
       '23514': 'There is insufficient stock for this sale.',
+      'P0002': 'The selling price has changed.',
       '23505': 'That transaction reference has already been used.'
     };
-    throw Error(messages[payload.code] || 'The workspace request failed. Try again.');
+    const error = Error(messages[payload.code] || 'The workspace request failed. Try again.');
+    error.code = payload.code;
+    throw error;
   }
   return payload;
 }
@@ -39,7 +45,13 @@ async function loadCoopWorkspace() {
   if (session !== coopSession) return;
   session.role = snapshot.role;
   state = snapshot;
-  $('workspace-badge').textContent = snapshot.role === 'staff' ? 'Store staff' : 'EXCO · Read only';
+  rememberWorkspace();
+  displayCoopWorkspace();
+}
+
+function displayCoopWorkspace() {
+  if (!allowedPage(page)) page = 'Dashboard';
+  $('workspace-badge').textContent = coopSession.role === 'staff' ? 'Store staff' : 'EXCO · Reports and barcodes';
   $('workspace-footer').textContent = 'Shared cooperative workspace';
   $('workspace-link').hidden = true;
   $('sign-out').hidden = false;
@@ -77,10 +89,11 @@ function showCoopSignIn(message = '') {
         authenticate: false, body: { email: email.trim(), password }
       });
       form.reset();
-      coopSession = { token: session.access_token };
+      coopSession = { token: session.access_token, uid: session.user.id };
       page = 'Dashboard';
       filter = '';
       await loadCoopWorkspace();
+      syncSales();
     } catch (error) {
       coopSession = undefined;
       showCoopSignIn(error.message);
@@ -91,6 +104,7 @@ function showCoopSignIn(message = '') {
 async function coopSignOut() {
   const request = coopRequest('/auth/v1/logout?scope=local', { body: {} });
   coopSession = undefined;
+  sessionStorage.removeItem(posSessionKey);
   showCoopSignIn();
   try { await request; } catch { /* The token has already been discarded locally. */ }
 }
